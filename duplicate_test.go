@@ -115,3 +115,25 @@ func TestDuplicateWrongRrtype(t *testing.T) {
 		t.Errorf("expected %s/%s to be duplicates, but got false", r5.String(), r6.String())
 	}
 }
+
+func TestDuplicateEscapedName(t *testing.T) {
+	r1, err := NewRR("a.example.com. 3600 IN A 192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := NewRR("\\097.example.com. 3600 IN A 192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsDuplicate(r1, r2) {
+		t.Fatalf("expected escaped name %q to match %q", r2.Header().Name, r1.Header().Name)
+	}
+
+	r3, err := NewRR("\\098.example.com. 3600 IN A 192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsDuplicate(r1, r3) {
+		t.Fatalf("expected %q not to match %q", r3.Header().Name, r1.Header().Name)
+	}
+}

@@ -1,5 +1,10 @@
 package dns
 
+import (
+	"bytes"
+	"strings"
+)
+
 //go:generate go run duplicate_generate.go
 
 // IsDuplicate checks of r1 and r2 are duplicates of each other, excluding the TTL.
@@ -34,4 +39,34 @@ func (r1 *RR_Header) isDuplicate(_r2 RR) bool {
 }
 
 // isDuplicateName checks if the domain names s1 and s2 are equal.
-func isDuplicateName(s1, s2 string) bool { return equal(s1, s2) }
+// Presentation-format escapes (\DDD and \X) are decoded so names that
+// are identical on the wire compare equal.
+func isDuplicateName(s1, s2 string) bool {
+	if equal(s1, s2) {
+		return true
+	}
+	if !strings.ContainsRune(s1, '\\') && !strings.ContainsRune(s2, '\\') {
+		return false
+	}
+	b1, err1 := packNameWire(s1)
+	b2, err2 := packNameWire(s2)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return bytes.Equal(b1, b2)
+}
+
+func packNameWire(s string) ([]byte, error) {
+	buf := make([]byte, 255)
+	off, err := PackDomainName(s, buf, 0, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	wire := buf[:off]
+	for i := range wire {
+		if wire[i] >= 'A' && wire[i] <= 'Z' {
+			wire[i] |= 'a' - 'A'
+		}
+	}
+	return wire, nil
+}
