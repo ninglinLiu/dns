@@ -2,7 +2,10 @@ package dns
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
 	"testing"
 	"time"
 )
@@ -271,4 +274,74 @@ func TestTSIGNotSigned(t *testing.T) {
 	defer s.Shutdown()
 
 	axfrTestingSuiteWithMsgNotSigned(t, addrstr, tsigSecretProvider(tsigSecret))
+}
+
+func TestAxfrSubsequentMessageErrorRcode(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	soa := testRR("example.com. 3600 IN SOA ns1.example.com. hostmaster.example.com. 1 3600 600 86400 300")
+	a := testRR("www.example.com. 3600 IN A 192.0.2.1")
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var lenBuf [2]byte
+		if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+			return
+		}
+		raw := make([]byte, binary.BigEndian.Uint16(lenBuf[:]))
+		if _, err := io.ReadFull(conn, raw); err != nil {
+			return
+		}
+		var req Msg
+		if err := req.Unpack(raw); err != nil {
+			return
+		}
+
+		first := new(Msg)
+		first.SetReply(&req)
+		first.Answer = []RR{soa}
+		writeTCPMsg(conn, first)
+
+		second := new(Msg)
+		second.SetReply(&req)
+		second.Rcode = RcodeServerFailure
+		second.Answer = []RR{a, soa}
+		writeTCPMsg(conn, second)
+	}()
+
+	tr := new(Transfer)
+	m := new(Msg)
+	m.SetAxfr("example.com.")
+	c, err := tr.In(m, ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawErr := false
+	for env := range c {
+		if env.Error != nil {
+			sawErr = true
+		}
+	}
+	if !sawErr {
+		t.Fatal("expected AXFR to fail when a later message has a non-success rcode")
+	}
+}
+
+func writeTCPMsg(conn net.Conn, m *Msg) {
+	packed, err := m.Pack()
+	if err != nil {
+		return
+	}
+	var lenBuf [2]byte
+	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(packed)))
+	conn.Write(lenBuf[:])
+	conn.Write(packed)
 }
